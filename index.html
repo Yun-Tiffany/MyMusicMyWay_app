@@ -698,7 +698,7 @@ function tick() {
   const t = state.current; if (t && !state.loading) {
     const be = backendFor(t), cur = be.time(), d = be.duration() || 0;
     if (be.watch) be.watch();
-    if (t.ab && t.ab.on && be.isPlaying() && cur >= t.ab.b) {
+    if (t.ab && t.ab.on && t.ab.b != null && be.isPlaying() && cur >= t.ab.b) {
       if (state.abLeft === 0) { state.abLeft = -2; t.plays++; next(false); return; }
       if (state.abLeft === -1 || state.abLeft > 0) {
         if (state.abLeft > 0) state.abLeft--;
