@@ -383,7 +383,7 @@ details.card > summary { color: var(--ink); display: flex; gap: 10px; align-item
             </div>
           </div>
         </details>
-              <div class="tiny" style="opacity:.6">網頁版本 11/28-3</div>
+              <div class="tiny" style="opacity:.6">網頁版本 11/28-4</div>
       </section>
 
     </div>
@@ -570,9 +570,26 @@ if (!store.get('seeded', false) && !savedYt.length) { const l = lib.find(t => t.
 const settings = Object.assign({ mode: 'order', noSameArtist: true, avoidRecent: true, recentN: 3, skipPenalty: true, abTimes: 3, mascot: 'astronaut' }, store.get('settings2', {}));
 
 function abInfo(t) {
-  if (!t || !t.ab || t.ab.b == null) return t && t.ab ? `A ${fmt(t.ab.a)} · 還沒設 B` : t && t.loopTimes != null ? `循環 ${t.loopTimes === -1 ? '無限' : t.loopTimes} 次 · 還沒設 A–B` : '';
-  const n = abTimesOf(t), done = t === state.current ? state.abDone : 0;
-  return `A–B ${fmt(t.ab.a)}–${fmt(t.ab.b)} · ${n === -1 ? '無限' : n} 次` + (t.ab.on ? '' : '（暫停）') + (done ? ` · 已循環 ${done}` : '');
+  if (!t || !t.ab || t.ab.b == null) return t && t.ab ? `A ${fmt(t.ab.a)} · 還沒設 B` : t && t.loopTimes != null && t.loopTimes !== 1 ? `整首 ${t.loopTimes === -1 ? '無限' : t.loopTimes} 次` + (t === state.current ? ` · 第 ${state.abDone + 1}${t.loopTimes === -1 ? '' : '/' + t.loopTimes} 遍` : '') : '';
+  const n = abTimesOf(t), cur = t === state.current ? ` · 第 ${state.abDone + 1}${n === -1 ? '' : '/' + n} 遍` : '';
+  return `A–B ${fmt(t.ab.a)}–${fmt(t.ab.b)} · ${n === -1 ? '無限' : n} 次` + (t.ab.on ? cur : '（暫停）');
+}
+function abActive(t) { return !!(t && t.ab && t.ab.on && t.ab.b != null); }
+// 一首歌總共要播幾遍：有 A–B 用 A–B 的次數，沒有就看這首歌記住的次數，都沒有就是 1 遍
+function passCount(t) { return abActive(t) ? abTimesOf(t) : t && t.loopTimes != null ? t.loopTimes : 1; }
+function passStart(t) { return abActive(t) ? t.ab.a : 0; }
+function resetPasses() { const n = passCount(state.current); state.abLeft = n === -1 ? -1 : Math.max(0, n - 1); state.abDone = 0; }
+function refreshRow(t) { const w = t && document.querySelector(`#library li[data-id="${t.id}"] .why`); if (w) w.textContent = abInfo(t); }
+// 播完一遍：還有次數就同一首再來一遍（回到 A 點或開頭），回傳 true
+function repeatPass() {
+  const t = state.current; if (!t) return false;
+  if (state.abLeft === -1 || state.abLeft > 0) {
+    if (state.abLeft > 0) state.abLeft--;
+    state.abDone++;
+    const be = backendFor(t); be.seek(passStart(t)); if (!be.isPlaying()) be.play();
+    refreshRow(t); renderNow(); return true;
+  }
+  return false;
 }
 function abTimesOf(t) { return t && t.ab && t.ab.times != null ? t.ab.times : t && t.loopTimes != null ? t.loopTimes : settings.abTimes; }
 function persist() {
@@ -648,7 +665,7 @@ async function playTrack(t, autoplay = true) {
   const old = state.current && backendFor(state.current);
   if (old) old.pause();
   if (state.current) { state.history.push(state.current); if (state.history.length > 50) state.history.shift(); }
-  state.current = t; state.abLeft = abTimesOf(t); $("#ab-times").value = String(state.abLeft); state.abDone = 0;
+  state.current = t; resetPasses(); $("#ab-times").value = String(abTimesOf(t));
   if (settings.mode === 'order') { state.queue = []; fillQueue(); }
   const be = backendFor(t);
   try {
@@ -665,11 +682,13 @@ async function playTrack(t, autoplay = true) {
 function onTrackEnded() {
   if (!state.current) return;
   state.current.plays++;
+  if (repeatPass()) return;
   next(false);
 }
 
 function next(manual = true) {
   const cur = state.current;
+  if (manual && cur && repeatPass()) return;
   if (manual && cur) {
     const be = backendFor(cur), d = be.duration();
     if (d && be.time() < d / 2) { cur.skips++; toast(`「${cur.title}」記一次跳過（共 ${cur.skips} 次）`); }
@@ -683,9 +702,11 @@ function next(manual = true) {
 
 function prev() {
   const be = state.current && backendFor(state.current);
-  if (be && be.time() > 3) { be.seek(0); state.abDone = 0; state.abLeft = abTimesOf(state.current); renderLibrary(); return; }
+  const t0 = state.current;
+  if (be && be.time() - passStart(t0) > 3) { be.seek(passStart(t0)); return; }
+  if (be && state.abDone > 0) { state.abDone--; if (state.abLeft !== -1) state.abLeft++; be.seek(passStart(t0)); refreshRow(t0); renderNow(); return; }
   const p = state.history.pop();
-  if (!p) { be && be.seek(0); state.abDone = 0; state.abLeft = abTimesOf(state.current); renderLibrary(); return; }
+  if (!p) { be && be.seek(passStart(t0)); return; }
   if (state.current) state.queue.unshift({ track: state.current, why: '剛才那首' });
   state.queue.length = Math.min(state.queue.length, QUEUE_LEN);
   const cur = state.current; state.current = null;
@@ -706,12 +727,7 @@ function tick() {
     const be = backendFor(t), cur = be.time(), d = be.duration() || 0;
     if (be.watch) be.watch();
     if (t.ab && t.ab.on && t.ab.b != null && be.isPlaying() && cur >= t.ab.b) {
-      if (state.abLeft === 0) { state.abLeft = -2; t.plays++; next(false); return; }
-      if (state.abLeft === -1 || state.abLeft > 0) {
-        if (state.abLeft > 0) state.abLeft--;
-        be.seek(t.ab.a); state.abDone++;
-        const w = document.querySelector(`#library li[data-id="${t.id}"] .why`); if (w) w.textContent = abInfo(t);
-      }
+      if (!repeatPass()) { state.abLeft = -2; t.plays++; next(false); return; }
     }
     const pct = d ? Math.min(100, cur / d * 100) : 0;
     drawDial(pct); updateHero(cur, d, pct);
@@ -904,7 +920,7 @@ function renderAB(d) {
   const show = ab.on && ab.b != null;
   arc.setAttribute('opacity', show ? 0.9 : 0);
   if (ab.b != null) { arc.setAttribute('stroke-dasharray', `${(ab.b - ab.a) / d * 100} 100`); arc.setAttribute('stroke-dashoffset', -(ab.a / d * 100)); }
-  const left = state.abLeft === -1 ? '無限次' : `剩 ${state.abLeft} 次`;
+  const left = state.abLeft === -1 ? `第 ${state.abDone + 1} 遍（無限）` : `第 ${state.abDone + 1}/${state.abDone + 1 + Math.max(0, state.abLeft)} 遍`;
   $('#ab-label').textContent = ab.b == null ? `A ${fmt(ab.a)} · 等待設定 B` : `${fmt(ab.a)} – ${fmt(ab.b)} · ${ab.on ? left : '已暫停'}`;
 }
 function renderQueue() {
@@ -1027,22 +1043,22 @@ $('#btn-prev').onclick = prev;
 $('#btn-reshuffle').onclick = () => { reshuffle(); toast('已重新排好接下來的歌'); };
 $('#btn-like').onclick = () => { const t = state.current; if (!t) return; t.liked = !t.liked; persist(); renderNow(); renderLibrary(); reshuffle(); toast(t.liked ? '已按愛心，出現機率 ×3' : '已取消愛心'); };
 const notPlayingMsg = '歌還沒開始播放，設不了 A 點。先按播放；iPhone 第一次可能要直接點一下影片畫面。';
-$('#btn-a').onclick = () => { const t = state.current; if (!t) return toast('先播一首歌'); if (!backendFor(t).isPlaying() && backendFor(t).time() < 0.5) return toast(notPlayingMsg); const now = backendFor(t).time(); t.ab = { a: now, b: null, on: true, times: abTimesOf(t) }; state.abLeft = t.ab.times; state.abDone = 0; persist(); renderNow(); renderLibrary(); };
+$('#btn-a').onclick = () => { const t = state.current; if (!t) return toast('先播一首歌'); if (!backendFor(t).isPlaying() && backendFor(t).time() < 0.5) return toast(notPlayingMsg); const now = backendFor(t).time(); t.ab = { a: now, b: null, on: true, times: abTimesOf(t) }; resetPasses(); persist(); renderNow(); renderLibrary(); };
 $('#btn-b').onclick = () => {
   const t = state.current; if (!t) return toast('先播一首歌');
   if (!t.ab) return toast('先設 A 點');
   const now = backendFor(t).time(); if (now <= t.ab.a + 0.5) return toast('B 點要在 A 點之後');
-  t.ab.b = now; t.ab.on = true; state.abLeft = abTimesOf(t); state.abDone = 0; backendFor(t).seek(t.ab.a); persist(); renderNow(); renderLibrary();
+  t.ab.b = now; t.ab.on = true; resetPasses(); backendFor(t).seek(t.ab.a); persist(); renderNow(); renderLibrary();
   toast('開始循環這一段');
 };
-$('#btn-ab-clear').onclick = () => { const t = state.current; if (!t) return; t.ab = null; persist(); renderNow(); renderLibrary(); };
+$('#btn-ab-clear').onclick = () => { const t = state.current; if (!t) return; t.ab = null; resetPasses(); persist(); renderNow(); renderLibrary(); };
 $('#btn-loopq').onclick = () => { if (!state.current) return toast('先播一首歌'); openAB(); };
-$('#btn-ab-toggle').onclick = () => { const t = state.current; if (!t || !t.ab || t.ab.b == null) return toast('先設好 A、B 兩點'); t.ab.on = !t.ab.on; state.abLeft = abTimesOf(t); state.abDone = 0; persist(); renderNow(); };
+$('#btn-ab-toggle').onclick = () => { const t = state.current; if (!t || !t.ab || t.ab.b == null) return toast('先設好 A、B 兩點'); t.ab.on = !t.ab.on; resetPasses(); persist(); renderNow(); };
 function openAB() { $('#ab-times').value = String(abTimesOf(state.current)); $('#ab-sheet').hidden = false; $('#ab-backdrop').hidden = false; renderNow(); $('#btn-ab-close').focus(); }
 function closeAB() { $('#ab-sheet').hidden = true; $('#ab-backdrop').hidden = true; }
 $('#btn-ab-close').onclick = closeAB; $('#ab-backdrop').onclick = closeAB;
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAB(); });
-$('#ab-times').onchange = e => { const v = +e.target.value, t = state.current; settings.abTimes = v; if (t) { t.loopTimes = v; if (t.ab) t.ab.times = v; } state.abLeft = v; state.abDone = 0; persist(); renderNow(); renderLibrary(); toast(t ? `這首歌記住：循環 ${v === -1 ? '無限' : v} 次` + (t.ab && t.ab.b != null ? '' : '，再設 A、B 點就會開始循環') : `預設循環 ${v === -1 ? '無限' : v} 次`); };
+$('#ab-times').onchange = e => { const v = +e.target.value, t = state.current; settings.abTimes = v; if (t) { t.loopTimes = v; if (t.ab) t.ab.times = v; } resetPasses(); persist(); renderNow(); renderLibrary(); toast(t ? `這首歌記住：循環 ${v === -1 ? '無限' : v} 次` + (t.ab && t.ab.b != null ? '' : '，再設 A、B 點就會開始循環') : `預設循環 ${v === -1 ? '無限' : v} 次`); };
 document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { settings.mode = b.dataset.mode; persist(); renderSettings(); reshuffle(); });
 $('#r-artist').onchange = e => { settings.noSameArtist = e.target.checked; persist(); reshuffle(); };
 $('#r-recent').onchange = e => { settings.avoidRecent = e.target.checked; persist(); reshuffle(); };
