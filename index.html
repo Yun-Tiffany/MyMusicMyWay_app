@@ -383,7 +383,7 @@ details.card > summary { color: var(--ink); display: flex; gap: 10px; align-item
             </div>
           </div>
         </details>
-              <div class="tiny" style="opacity:.6">網頁版本 11/28-4</div>
+              <div class="tiny" style="opacity:.6">網頁版本 12/11-1</div>
       </section>
 
     </div>
@@ -509,7 +509,7 @@ class YouTubeBackend {
             this.state = e.data;
             if (e.data === 1) fillTitleFromPlayer(this.player);
             if (e.data === 1 || e.data === 3) { this.stallSince = 0; this.want = true; }
-            if (e.data === 0 && this.want) { this.want = false; this.onEnded(); }
+            if (e.data === 0 && this.want) { if (this.falseEnd()) return; this.want = false; this.onEnded(); }
             // 鎖屏或切到背景時 iOS 常會自動暫停，若不是使用者按的暫停就試著接著播
             if (e.data === 2 && !document.hidden && Date.now() - (this.lastPlayCall || 0) > 1500) this.want = false; // 使用者在 YouTube 播放器上按了暫停
             if (e.data === 2 && this.want && document.hidden) setTimeout(() => { if (this.want) this.player.playVideo(); }, 400);
@@ -529,13 +529,18 @@ class YouTubeBackend {
     if (this.fresh) { this.fresh = false; const st = this.startAt || 0; this.startAt = 0; st ? this.player.loadVideoById({ videoId: this.ref, startSeconds: st }) : this.player.loadVideoById(this.ref); } else this.player.playVideo();
   }
   pause() { this.want = false; this.player && this.player.pauseVideo(); }
+  falseEnd() {
+    const d = this.duration(), c = this.time();
+    if (d && c < d - 2) { this.lastPlayCall = Date.now(); this.player.seekTo(c, true); this.player.playVideo(); return true; }
+    return false;
+  }
   seek(t) { this.fresh = false; this.player && this.player.seekTo(t, true); }
   // 保險：應該在播卻卡住（沒開始、被暫停、或結束訊號漏掉）就補一下
   watch() {
     if (!this.want || !this.player || !this.player.getPlayerState) return;
     const st = this.player.getPlayerState();
     if (st === 1 || st === 3) { this.stallSince = 0; return; }
-    if (st === 0) { this.want = false; this.onEnded(); return; }
+    if (st === 0) { if (this.falseEnd()) return; this.want = false; this.onEnded(); return; }
     if (st === 2 && !document.hidden) return;
     if (!this.stallSince) { this.stallSince = Date.now(); return; }
     if (Date.now() - this.stallSince > 4000) { this.stallSince = Date.now(); this.lastPlayCall = Date.now(); this.player.playVideo(); }
@@ -591,6 +596,17 @@ function repeatPass() {
   }
   return false;
 }
+// 使用者拖進度條、點時鐘、快轉：只在這一遍裡移動；拉到 B 點（或歌尾）才算這一遍播完
+function endOfPass() { const t = state.current; if (!t) return; if (!repeatPass()) { t.plays++; next(false); } }
+function userSeek(x) {
+  const t = state.current; if (!t) return;
+  const be = backendFor(t), d = be.duration() || 0;
+  x = Math.max(0, x);
+  if ((abActive(t) && x >= t.ab.b - 0.05) || (d && x >= d - 0.5)) { endOfPass(); return; }
+  state.seekGrace = Date.now() + 800;
+  be.seek(x);
+}
+function inSeekGrace() { return Date.now() < (state.seekGrace || 0); }
 function abTimesOf(t) { return t && t.ab && t.ab.times != null ? t.ab.times : t && t.loopTimes != null ? t.loopTimes : settings.abTimes; }
 function persist() {
   const meta = {}; lib.forEach(t => meta[t.id] = { checked: t.checked, liked: t.liked, skips: t.skips, plays: t.plays, ab: t.ab, loopTimes: t.loopTimes });
@@ -726,7 +742,7 @@ function tick() {
   const t = state.current; if (t && !state.loading) {
     const be = backendFor(t), cur = be.time(), d = be.duration() || 0;
     if (be.watch) be.watch();
-    if (t.ab && t.ab.on && t.ab.b != null && be.isPlaying() && cur >= t.ab.b) {
+    if (t.ab && t.ab.on && t.ab.b != null && be.isPlaying() && cur >= t.ab.b && !inSeekGrace()) {
       if (!repeatPass()) { state.abLeft = -2; t.plays++; next(false); return; }
     }
     const pct = d ? Math.min(100, cur / d * 100) : 0;
@@ -1015,7 +1031,7 @@ $('#btn-play').onclick = togglePlay;
   });
   sk.addEventListener('change', () => {
     const t = state.current; state.seeking = false; if (!t) return;
-    const be = backendFor(t); be.seek(sk.value / 1000 * (be.duration() || 0));
+    const be = backendFor(t); userSeek(sk.value / 1000 * (be.duration() || 0));
   });
 }
 function applyVideo() { $('#yt-box').classList.toggle('small', !!settings.hideVideo); $('#btn-video').textContent = settings.hideVideo ? '顯示影片' : '隱藏影片'; }
@@ -1071,12 +1087,12 @@ dial.addEventListener('pointerdown', e => {
   const be = backendFor(t), r = dial.getBoundingClientRect();
   const x = e.clientX - (r.left + r.width / 2), y = e.clientY - (r.top + r.height / 2);
   let a = Math.atan2(y, x) + Math.PI / 2; if (a < 0) a += 2 * Math.PI;
-  be.seek(a / (2 * Math.PI) * be.duration());
+  userSeek(a / (2 * Math.PI) * be.duration());
 });
 dial.addEventListener('keydown', e => {
   const t = state.current; if (!t) return; const be = backendFor(t);
-  if (e.key === 'ArrowUp') { e.preventDefault(); be.seek(be.time() + 5); }
-  if (e.key === 'ArrowDown') { e.preventDefault(); be.seek(be.time() - 5); }
+  if (e.key === 'ArrowUp') { e.preventDefault(); userSeek(be.time() + 5); }
+  if (e.key === 'ArrowDown') { e.preventDefault(); userSeek(be.time() - 5); }
 });
 dial.setAttribute('tabindex', '0');
 
@@ -1317,7 +1333,9 @@ function updateMediaSession(playing) {
   on('pause', () => { if (state.current) { backendFor(state.current).pause(); syncPlayButton(); } });
   on('nexttrack', () => next(true));
   on('previoustrack', () => prev());
-  on('seekto', d => { if (state.current && d.seekTime != null) backendFor(state.current).seek(d.seekTime); });
+  on('seekto', d => { if (state.current && d.seekTime != null) userSeek(d.seekTime); });
+  on('seekforward', d => { if (state.current) userSeek(backendFor(state.current).time() + ((d && d.seekOffset) || 10)); });
+  on('seekbackward', d => { if (state.current) userSeek(backendFor(state.current).time() - ((d && d.seekOffset) || 10)); });
 }
 document.addEventListener('visibilitychange', () => {
   const t = state.current; if (!t || document.hidden) return;
